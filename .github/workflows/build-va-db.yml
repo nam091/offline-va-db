@@ -1,0 +1,79 @@
+name: Build Offline VA DB
+
+on:
+  schedule:
+    - cron: '0 2 * * *'   # 02:00 UTC = 09:00 giờ VN
+  workflow_dispatch:       # cho phép bấm chạy tay bất cứ lúc nào
+
+permissions:
+  contents: write
+
+jobs:
+  build-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Chuẩn bị thư mục làm việc
+        run: mkdir -p work db dist
+
+      - name: Cài đặt Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Fetch DB (gost, go-kev, goval, go-cve-dictionary)
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          # Tải / build các binary fetch của vulsio (hoặc pin đúng tag release anh đang dùng):
+          # 1) go-kev -> db/go-kev.sqlite3
+          # 2) gost -> db/gost.sqlite3 (ubuntu, debian, redhat, ...)
+          # 3) goval-dictionary -> db/oval.sqlite3 (chỉ các distro anh hay VA)
+          # 4) go-cve-dictionary -> db/cve.sqlite3 (ưu tiên kéo các năm gần đây + cache năm cũ)
+          echo "Thay bằng lệnh fetch theo đúng tag release vulsio anh chọn."
+
+      - name: Đóng gói & sinh manifest.json
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, pathlib, zipfile, datetime
+
+          db_dir = pathlib.Path("db")
+          dist_dir = pathlib.Path("dist")
+          zip_path = dist_dir / "va-db.zip"
+
+          with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in sorted(db_dir.glob("*.sqlite*")):
+                  zf.write(p, arcname=p.name)
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          manifest = {
+              "schema_version": 1,
+              "version": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+              "assets": [
+                  {
+                      "name": zip_path.name,
+                      "size": zip_path.stat().st_size,
+                      "sha256": sha256_file(zip_path),
+                  }
+              ],
+          }
+          (dist_dir / "manifest.json").write_text(
+              json.dumps(manifest, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Publish lên GitHub Release tag 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest VA DB" --notes "Auto-built offline VA SQLite bundle"
+          gh release upload latest dist/va-db.zip dist/manifest.json --clobber
