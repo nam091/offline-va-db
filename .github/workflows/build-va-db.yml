@@ -3,7 +3,7 @@ name: Build Offline VA DB
 on:
   schedule:
     - cron: '0 2 * * *'   # 02:00 UTC = 09:00 giờ VN
-  workflow_dispatch:       # cho phép bấm chạy tay bất cứ lúc nào
+  workflow_dispatch:       # cho phép bấm chạy tay
 
 permissions:
   contents: write
@@ -20,19 +20,36 @@ jobs:
       - name: Cài đặt Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.24'
           cache: false
 
-      - name: Fetch DB (gost, go-kev, goval, go-cve-dictionary)
+      - name: Cài đặt các công cụ vulsio (go-kev, gost, goval, go-cve-dictionary)
         env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          CGO_ENABLED: '1'
         run: |
-          # Tải / build các binary fetch của vulsio (hoặc pin đúng tag release anh đang dùng):
-          # 1) go-kev -> db/go-kev.sqlite3
-          # 2) gost -> db/gost.sqlite3 (ubuntu, debian, redhat, ...)
-          # 3) goval-dictionary -> db/oval.sqlite3 (chỉ các distro anh hay VA)
-          # 4) go-cve-dictionary -> db/cve.sqlite3 (ưu tiên kéo các năm gần đây + cache năm cũ)
-          echo "Thay bằng lệnh fetch theo đúng tag release vulsio anh chọn."
+          go install github.com/vulsio/go-kev@latest
+          go install github.com/vulsio/gost@latest
+          go install github.com/vulsio/goval-dictionary@latest
+          go install github.com/vulsio/go-cve-dictionary@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch DB thật (KEV + Windows + Ubuntu + NVD/K8s)
+        run: |
+          set -e
+          # 1) CISA KEV
+          go-kev fetch kevuln --dbtype sqlite3 --dbpath db/go-kev.sqlite3
+
+          # 2) Microsoft / Windows (gost)
+          gost fetch microsoft --dbtype sqlite3 --dbpath db/gost.sqlite3
+
+          # 3) Ubuntu full supported/legacy versions (OVAL)
+          goval-dictionary fetch ubuntu 14.04 16.04 18.04 20.04 22.04 24.04 24.10 25.04 \
+            --dbtype sqlite3 --dbpath db/oval.sqlite3
+
+          # 4) NVD (phủ phần mềm, K8s, Docker, OpenSSL, app Windows/Linux...)
+          go-cve-dictionary fetch nvd --dbtype sqlite3 --dbpath db/cve.sqlite3
+
+          ls -lh db/
 
       - name: Đóng gói & sinh manifest.json
         run: |
@@ -43,8 +60,12 @@ jobs:
           dist_dir = pathlib.Path("dist")
           zip_path = dist_dir / "va-db.zip"
 
+          files = sorted(db_dir.glob("*.sqlite3"))
+          if not files:
+              raise SystemExit("Khong tim thay file .sqlite3 nao trong db/")
+
           with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-              for p in sorted(db_dir.glob("*.sqlite*")):
+              for p in files:
                   zf.write(p, arcname=p.name)
 
           def sha256_file(path):
@@ -69,6 +90,7 @@ jobs:
           (dist_dir / "manifest.json").write_text(
               json.dumps(manifest, indent=2), encoding="utf-8"
           )
+          print("Zip size:", zip_path.stat().st_size, "bytes")
           print(json.dumps(manifest, indent=2))
           PY
 
