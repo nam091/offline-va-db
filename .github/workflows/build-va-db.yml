@@ -55,7 +55,7 @@ jobs:
               return h.hexdigest()
 
           manifest = {
-              "schema_version": 1,
+              "schema_version": "1",
               "version": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
               "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
               "assets": [
